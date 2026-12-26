@@ -438,7 +438,7 @@ fn the_signing_certificate_attribute_gives_the_issuer_as_a_name() {
     let named_by = |rdns: &[&[u8]]| EssCertId {
         digest: DigestAlg::Sha256,
         hash: DigestAlg::Sha256.digest(&[cert.raw.as_slice()]),
-        issuer: Some(der::seq(rdns)),
+        issuer: Some(der::seq(rdns).into()),
         serial: Some(cert.serial.clone()),
     };
     let rdn = |oid: &str, value: Vec<u8>| der::set_of(&[&der::seq(&[&der::oid(oid), &value])]);
@@ -460,7 +460,7 @@ fn a_domain_component_matches_in_any_case_and_a_final_sigma_is_a_sigma() {
     const EMAIL: &str = "1.2.840.113549.1.9.1";
     const CN: &str = "2.5.4.3";
     let rdn = |oid: &str, value: Vec<u8>| der::set_of(&[&der::seq(&[&der::oid(oid), &value])]);
-    let same = |a: &[&[u8]], b: &[&[u8]]| Name { attrs: Vec::new(), raw: der::seq(a) }.same_as(&der::seq(b));
+    let same = |a: &[&[u8]], b: &[&[u8]]| Name { attrs: Vec::new(), raw: der::seq(a) }.same_as(&der::seq(b).into());
     let dc = |v: &str| rdn(DC, der::ia5(v));
     let cn = |v: &str| rdn(CN, der::utf8(v));
 
@@ -471,4 +471,16 @@ fn a_domain_component_matches_in_any_case_and_a_final_sigma_is_a_sigma() {
     assert!(same(&[&cn("ΟΣ")], &[&cn("οσ")]), "a word-final capital sigma");
     assert!(same(&[&cn("ος")], &[&cn("οσ")]), "a final sigma");
     assert!(!same(&[&cn("ος")], &[&cn("οτ")]), "another letter");
+}
+
+/// Text compares after case folding, not lowercasing: "ß" is "ss" and "ſ" is "s". The dotless
+/// "ı" is not "i", which folding keeps apart.
+#[test]
+fn names_compare_after_case_folding() {
+    let name = |cn: &str| der::seq(&[&der::set_of(&[&der::seq(&[&der::oid("2.5.4.3"), &der::utf8(cn)])])]);
+    let same = |a: &str, b: &str| Name { attrs: Vec::new(), raw: name(a) }.same_as(&name(b).into());
+    assert!(same("Straße Root", "STRASSE ROOT"), "ß folds to ss");
+    assert!(same("ſign", "SIGN"), "a long s folds to s");
+    assert!(same("ﬁnance", "FINANCE"), "a ligature folds to its letters");
+    assert!(!same("Kırıkkale", "KIRIKKALE") && !same("Kırıkkale", "Kirikkale"), "the dotless ı is not i");
 }

@@ -38,14 +38,15 @@ impl Name {
     /// order, each with the same attribute types. PrintableString and UTF8String values compare
     /// after case folding and insignificant-space handling (RFC 4518, without its Unicode
     /// normalization), so the name written in the other string type or case is still this name.
-    /// Case folding lowercases each character on its own (`char::to_lowercase`, which can give
-    /// more than one character, as "İ" gives "i" and a combining dot above), with a final sigma
-    /// folded to sigma. It is not full Unicode case folding: folds such as "ß" to "ss" are not
-    /// made, so names that differ only by one of those do not match.
+    /// Case folding brings all the forms of a letter together: "ß" is "ss", and a final sigma is
+    /// a sigma. The dotless "ı" is not "i".
     /// A domainComponent compares without regard to ASCII case (RFC 5280 §7.3). Other values
     /// compare by their encoding.
-    pub fn same_as(&self, other: &[u8]) -> bool {
-        self.raw == other || prepared(&self.raw).is_some_and(|a| prepared(other).is_some_and(|b| a == b))
+    ///
+    /// `other` was prepared once ([`ComparableName::new`]), so comparing it with many names costs
+    /// each name's own size, not `other`'s every time.
+    pub fn same_as(&self, other: &ComparableName) -> bool {
+        self.raw == other.raw || other.prepared.as_ref().is_some_and(|b| prepared(&self.raw).is_some_and(|a| a == *b))
     }
 
     fn get(&self, oid: &str) -> Option<&str> {
@@ -121,8 +122,46 @@ impl Name {
     }
 }
 
+/// A DER name to compare with others ([`Name::same_as`]): its bytes, and its RDNs prepared once.
+/// Bytes that are not a name match only the same bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComparableName {
+    raw: Vec<u8>,
+    prepared: Option<PreparedName>,
+}
+
+impl ComparableName {
+    /// The DER name `raw`, prepared for comparing.
+    pub fn new(raw: Vec<u8>) -> ComparableName {
+        let prepared = prepared(&raw);
+        ComparableName { raw, prepared }
+    }
+
+    /// The name's DER encoding.
+    pub fn raw(&self) -> &[u8] {
+        &self.raw
+    }
+
+    /// Whether the bytes are a Name: a SEQUENCE of RDN SETs, each of (type, value) SEQUENCEs.
+    pub(crate) fn is_name(&self) -> bool {
+        self.prepared.is_some()
+    }
+}
+
+impl From<Vec<u8>> for ComparableName {
+    fn from(raw: Vec<u8>) -> ComparableName {
+        ComparableName::new(raw)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many RDNs [`prepared`] has read on this thread.
+    pub(crate) static RDNS_PREPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// An attribute value as names compare it: prepared text, or the tag and bytes of anything else.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Prepared {
     Text(String),
     Other(u8, Vec<u8>),
@@ -131,19 +170,25 @@ enum Prepared {
 /// A name as it compares: its RDNs in order, each a sorted list of (attribute type, value).
 type PreparedName = Vec<Vec<(Vec<u8>, Prepared)>>;
 
-/// Whether the DER `raw` is a Name: a SEQUENCE of RDN SETs, each of (type, value) SEQUENCEs.
-pub(crate) fn is_name(raw: &[u8]) -> bool {
-    prepared(raw).is_some()
+/// RFC 4518 §2.3 case folding and §2.6.1 insignificant space handling.
+fn fold(s: &str) -> String {
+    s.split_whitespace().map(fold_case).collect::<Vec<_>>().join(" ")
 }
 
-/// RFC 4518 §2.3 case folding, approximated by lowercasing each character on its own
-/// (`char::to_lowercase`, which can give more than one character), and §2.6.1 insignificant
-/// space handling. A final sigma folds to sigma, as RFC 3454 B.2 folds it; `str::to_lowercase`
-/// would make a word-final capital sigma `ς`, so "ΟΣ" and "οσ" would differ. This is not full
-/// Unicode case folding: folds such as "ß" to "ss" are not made.
-fn fold(s: &str) -> String {
-    let word = |w: &str| w.chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect::<String>();
-    s.split_whitespace().map(word).collect::<Vec<_>>().join(" ")
+/// `s` case folded. Not `str::to_lowercase`, which keeps "σ" and "ς", "ß" and "ss", and "ſ" and
+/// "s" apart, and writes a final "Σ" as "ς". Each character goes to lowercase, uppercase and
+/// lowercase again, so all the forms of a letter meet. The dotless "ı", which case folding keeps
+/// apart from "i" though both uppercase to "I", stays as it is.
+fn fold_case(s: &str) -> String {
+    let mut folded = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c == 'ı' {
+            folded.push(c);
+        } else {
+            folded.extend(c.to_lowercase().flat_map(char::to_uppercase).flat_map(char::to_lowercase));
+        }
+    }
+    folded
 }
 
 /// The RDNs of the DER name `raw`, in order, each its (attribute type, prepared value) pairs
@@ -152,6 +197,8 @@ fn prepared(raw: &[u8]) -> Option<PreparedName> {
     let name = Tlv::parse_all(raw).ok()?.expect(tag::SEQUENCE, "Name").ok()?;
     let mut rdns = Vec::new();
     for rdn in name.children().ok()? {
+        #[cfg(test)]
+        RDNS_PREPARED.with(|n| n.set(n.get() + 1));
         let mut atvs = Vec::new();
         for atv in rdn.expect(tag::SET, "RDN").ok()?.children().ok()? {
             let parts = atv.expect(tag::SEQUENCE, "AttributeTypeAndValue").ok()?.children().ok()?;

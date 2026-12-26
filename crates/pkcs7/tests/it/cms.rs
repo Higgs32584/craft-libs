@@ -256,3 +256,27 @@ fn an_unreadable_signing_certificate_attribute_is_refused() {
     let cms = with(attribute(SIGNING_CERT_V2, &[&ess(&[&unknown, &sha256])]));
     assert!(matches!(SignedData::parse(&cms), Err(Error::Unsupported(_))));
 }
+
+/// The signed attributes hold at most one signing-certificate and one signing-certificate-v2
+/// attribute, each with one value (RFC 2634 §5.4, RFC 5035 §3). Each costs a hash of every
+/// certificate it is checked against, so repeats would let a file ask for any amount of hashing.
+#[test]
+fn a_repeated_signing_certificate_attribute_is_refused() {
+    let id = identity();
+    let digest = DigestAlg::Sha256.digest(&[b"document"]);
+    let hash = |alg: DigestAlg| der::octets(&alg.digest(&[id.certificate.raw.as_slice()]));
+    let (v1, v2) = (ess(&[&hash(DigestAlg::Sha1)]), ess(&[&hash(DigestAlg::Sha256)]));
+    let with = |extra: &[Vec<u8>]| {
+        let mut attrs = vec![attribute(CONTENT_TYPE, &[&der::oid(DATA)]), attribute(MESSAGE_DIGEST, &[&der::octets(&digest)])];
+        attrs.extend_from_slice(extra);
+        signed_data(&id, DATA, &attrs)
+    };
+    let one_of_each = SignedData::parse(&with(&[attribute(SIGNING_CERT, &[&v1]), attribute(SIGNING_CERT_V2, &[&v2])])).unwrap();
+    assert!(one_of_each.signed_attrs_name(&id.certificate), "one of each kind is read");
+    for (oid, value) in [(SIGNING_CERT, &v1), (SIGNING_CERT_V2, &v2)] {
+        let why = refused(&with(&[attribute(oid, &[value]), attribute(oid, &[value])]));
+        assert!(why.contains("one value"), "a second attribute: {why}");
+        let why = refused(&with(&[attribute(oid, &[value, value])]));
+        assert!(why.contains("one value"), "a second value: {why}");
+    }
+}

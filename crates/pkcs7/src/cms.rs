@@ -4,7 +4,7 @@
 use crate::Error;
 use crate::der::{self, Time, Tlv, tag};
 use crate::keys::{DigestAlg, PrivateKey, Scheme, signature_algorithm};
-use crate::x509::Certificate;
+use crate::x509::{Certificate, ComparableName};
 
 pub const SIGNED_DATA: &str = "1.2.840.113549.1.7.2";
 pub const DATA: &str = "1.2.840.113549.1.7.1";
@@ -35,8 +35,8 @@ pub struct SignerInfo {
     /// ESS signing-certificate(-v2) present (CAdES).
     pub signing_certificate: bool,
     /// The certificate each ESS signing-certificate(-v2) attribute names, in the order of the
-    /// attributes: the first ESSCertID(v2) of each. Empty when there is none. See
-    /// [`SignedData::signed_attrs_name`].
+    /// attributes: the first ESSCertID(v2) of each. At most one of each kind (a second is
+    /// refused); empty when there is none. See [`SignedData::signed_attrs_name`].
     pub signing_certificate_ids: Vec<EssCertId>,
     pub scheme: Scheme,
     /// The digest named by the signature algorithm, when it names one.
@@ -56,8 +56,9 @@ pub struct EssCertId {
     pub digest: DigestAlg,
     /// `certHash`: the digest of the certificate's whole DER encoding.
     pub hash: Vec<u8>,
-    /// The issuer's directory name (DER) from `issuerSerial`, when it gives one.
-    pub issuer: Option<Vec<u8>>,
+    /// The issuer's directory name from `issuerSerial`, when it gives one, prepared once for
+    /// comparing with every certificate the SID matches.
+    pub issuer: Option<ComparableName>,
     /// The serial number (the INTEGER's bytes) from `issuerSerial`, when it is present.
     pub serial: Option<Vec<u8>>,
 }
@@ -70,7 +71,7 @@ impl EssCertId {
     pub fn names(&self, cert: &Certificate) -> bool {
         self.digest.digest(&[cert.raw.as_slice()]) == self.hash
             && self.serial.as_deref().is_none_or(|s| strip(s) == strip(&cert.serial))
-            && self.issuer.as_deref().is_none_or(|i| cert.issuer.same_as(i))
+            && self.issuer.as_ref().is_none_or(|i| cert.issuer.same_as(i))
     }
 }
 
@@ -339,11 +340,11 @@ fn parse_ess_cert_id(value: &Tlv<'_>, v2: bool) -> Result<EssCertId, Error> {
         }
         // A directoryName ([4], explicit: Name is a CHOICE) is how a certificate's issuer is named.
         if let Some(name) = names.children()?.into_iter().find(|n| n.tag == tag::ctx(4)) {
-            let name = name.inner()?;
-            if !crate::x509::is_name(name.raw) {
+            let name = ComparableName::new(name.inner()?.raw.to_vec());
+            if !name.is_name() {
                 return Err(unreadable());
             }
-            issuer = Some(name.raw.to_vec());
+            issuer = Some(name);
         }
         serial = Some(number.value.to_vec());
     }
@@ -358,16 +359,21 @@ fn parse_signed_attrs(attrs: &Tlv<'_>) -> Result<SignedAttrs, Error> {
         *t = tag::SET;
     }
     let (mut message_digest, mut content_type, mut signing_time, mut signing_certificate) = (None, None, None, Vec::new());
-    let (mut seen_type, mut seen_digest) = (false, false);
+    let (mut seen_type, mut seen_digest, mut seen_cert, mut seen_cert_v2) = (false, false, false, false);
     for a in attrs.children()? {
         let p = a.children()?;
         let Some(o) = p.first().and_then(|o| o.oid().ok()) else { continue };
         let values = p.get(1).and_then(|v| v.children().ok()).unwrap_or_default();
         // RFC 5652 §11.1 and §11.2: one content-type and one message-digest attribute, each
-        // with one value. With a second one, two readers could each take a different value.
+        // with one value. With a second one, two readers could each take a different value. The
+        // same holds for the signing-certificate attributes, one of each kind (RFC 2634 §5.4,
+        // RFC 5035 §3); each also costs a hash of every certificate it is checked against, so
+        // repeats would let a file ask for any amount of hashing.
         let (seen, what) = match o.as_str() {
             CONTENT_TYPE => (Some(&mut seen_type), "content type"),
             MESSAGE_DIGEST => (Some(&mut seen_digest), "message digest"),
+            SIGNING_CERT => (Some(&mut seen_cert), "signing certificate"),
+            SIGNING_CERT_V2 => (Some(&mut seen_cert_v2), "signing certificate v2"),
             _ => (None, ""),
         };
         if let Some(seen) = seen
@@ -382,10 +388,7 @@ fn parse_signed_attrs(attrs: &Tlv<'_>) -> Result<SignedAttrs, Error> {
             (CONTENT_TYPE, Some(v)) => content_type = Some(v.oid()?),
             (SIGNING_TIME, Some(v)) => signing_time = v.time().ok(),
             // One that can't be read can't name the signer's certificate, which the attribute is for.
-            (SIGNING_CERT_V2 | SIGNING_CERT, v) => {
-                let v = v.ok_or_else(|| bad("the signing-certificate attribute"))?;
-                signing_certificate.push(parse_ess_cert_id(&v, o == SIGNING_CERT_V2)?);
-            }
+            (SIGNING_CERT_V2 | SIGNING_CERT, Some(v)) => signing_certificate.push(parse_ess_cert_id(&v, o == SIGNING_CERT_V2)?),
             _ => {}
         }
     }
@@ -616,6 +619,37 @@ fn build(input: SignedDataInput<'_>) -> Result<Vec<u8>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A signing-certificate attribute's issuer is prepared for comparing once, not once for
+    /// every carried certificate the SID matches: many copies of the signer's certificate and an
+    /// issuer of many RDNs that names none of them read fewer RDNs than copies times the issuer's
+    /// RDNs. Counted, not timed.
+    #[test]
+    fn a_signing_certificate_issuer_is_prepared_once_for_every_candidate() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::x509::{Name, RDNS_PREPARED};
+        const COPIES: usize = 50;
+        const ISSUER_RDNS: usize = 200;
+        let key = PrivateKey::generate_p256()?;
+        let from = Time { year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+        let cert = Certificate::self_signed(&Name::build("Signer", "", "", "", ""), &key, from, 1, &[1])?;
+        let digest = DigestAlg::Sha256.digest(&[b"signed".as_slice()]);
+        let mut sd = SignedData::parse(&sign_detached(&key, &cert, &[], DigestAlg::Sha256, &digest)?)?;
+        // An issuer of many RDNs that is not the certificate's, with the certificate's hash and serial.
+        let rdn = der::set_of(&[&der::seq(&[&der::oid("2.5.4.3"), &der::utf8("x")])]);
+        let issuer = der::seq(&vec![rdn.as_slice(); ISSUER_RDNS]);
+        let names = der::seq(&[&der::explicit(4, &issuer)]);
+        let hash = der::octets(&DigestAlg::Sha256.digest(&[cert.raw.as_slice()]));
+        let id = der::seq(&[&hash, &der::seq(&[&names, &der::tlv(tag::INTEGER, &cert.serial)])]);
+        let ess = der::seq(&[&der::seq(&[&id])]);
+        RDNS_PREPARED.with(|n| n.set(0));
+        sd.signer.signing_certificate_ids = vec![parse_ess_cert_id(&Tlv::parse_all(&ess)?, true)?];
+        sd.certificates = vec![cert; COPIES];
+        assert!(sd.signer_certificate().is_some_and(|c| !sd.signed_attrs_name(c)), "no copy is the one named");
+        let read = RDNS_PREPARED.with(std::cell::Cell::get);
+        assert!(read >= ISSUER_RDNS, "the issuer was compared as a name");
+        assert!(read < COPIES * ISSUER_RDNS, "{read} RDNs read for {COPIES} candidates and an issuer of {ISSUER_RDNS}");
+        Ok(())
+    }
 
     #[test]
     fn callback_signer_matches_builtin_and_returns_provider_error_once() -> Result<(), Box<dyn std::error::Error>> {
