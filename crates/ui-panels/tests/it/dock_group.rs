@@ -792,7 +792,8 @@ fn the_empty_room_of_end_placed_items_drags_the_group() {
                 assert!(button.is_positive() && !button.intersects(grip), "the button {button:?} shows clear of the band {grip:?} ({case})");
                 fixture.drag_at(button.center(), Vec2::new(0.0, 60.0)).settle();
                 assert_eq!(drags.get(), 0, "a drag from the button moves no group ({case})");
-                (last.center().x + button.center().x) / 2.0
+                // The middle of the gap between the facing edges, which is empty at any tab width.
+                if button.center().x > last.center().x { (last.right() + button.left()) / 2.0 } else { (button.right() + last.left()) / 2.0 }
             } else if direction == Direction::Rtl {
                 grip.right() + 12.0
             } else {
@@ -936,7 +937,8 @@ fn a_drag_an_end_placed_item_passes_on_is_not_the_groups() {
     fixture.settle();
     let (item, last) = (shown.get(), fixture.by_label("Pathfinder").map_or(Rect::NOTHING, |node| node.rect));
     assert!(item.is_positive() && last.is_positive(), "the item {item:?} and the last tab {last:?} show");
-    let empty = Pos2::new((last.center().x + item.center().x) / 2.0, last.center().y);
+    // The middle of the gap between the facing edges, which is empty at any tab width.
+    let empty = Pos2::new((last.right() + item.left()) / 2.0, last.center().y);
     assert!(!last.contains(empty) && !item.contains(empty), "{empty:?} is between the tab {last:?} and the item {item:?}");
     fixture.drag_at(empty, Vec2::new(0.0, 60.0)).settle();
     assert_eq!(drags.get(), 1, "a drag from the empty room moves the group");

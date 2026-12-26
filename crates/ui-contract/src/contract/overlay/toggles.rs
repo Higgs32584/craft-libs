@@ -93,7 +93,10 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
         let blocked = result.is_some_and(|result| crate::contract::steps::scrub_press_blocked(core, result.press));
         let phase = result.map(|result| result.press.phase);
         let on_press = toggle.decl.on_press;
-        let by_pointer = match phase.filter(|_| !blocked) {
+        // Only the primary button toggles: a part that also senses the secondary click (an icon with a menu) keeps its
+        // toggle for the primary one, and the secondary press and release leave the popup as it is.
+        let primary = phase.and_then(|phase| phase.start()).is_none_or(|start| start.button == craft_behavior::PointerButton::Primary);
+        let by_pointer = match phase.filter(|_| !blocked && primary) {
             Some(phase) if on_press => matches!(phase, craft_behavior::PressPhase::Down { .. }),
             Some(phase) => phase.is_click(),
             None => false,

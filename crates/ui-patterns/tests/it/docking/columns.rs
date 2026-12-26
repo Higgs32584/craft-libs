@@ -1948,7 +1948,9 @@ fn a_divider_above_a_shortened_last_group_stays_where_it_is_put() {
         let (unsized_group, above) = (view(10).height(), view(11).height());
         if keyed {
             focus_last_divider(&mut fixture, &shown);
-            fixture.key(egui::Key::Home, Modifiers::NONE).settle();
+            // Page Up moves the divider by one jump. Home takes it to its limit, where the group above gives way to its
+            // minimum and the next group after it, so the first group would no longer keep its height.
+            fixture.key(egui::Key::PageUp, Modifiers::NONE).settle();
             assert!(view(11).height() < above - 1.0, "the key moves the divider: {} for {above}", view(11).height());
         } else {
             let (grip, up) = (last_grip(&shown), Vec2::new(0.0, -100.0));

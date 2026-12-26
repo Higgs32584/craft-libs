@@ -1088,6 +1088,9 @@ fn an_auto_repeat_of_enter_or_space_picks_nothing() {
         fixture.frame(vec![key_repeat(held, Modifiers::NONE)]);
         fixture.idle(2);
         assert!(is_open(&state) && picked(&state).is_empty(), "a repeat of {held:?} held from before the ring opened picks nothing");
+        // The key comes up before it goes down again, as on a keyboard: a press of a key still down counts as a repeat.
+        fixture.frame(vec![key_release(held, Modifiers::NONE)]);
+        fixture.idle(2);
         key(&mut fixture, held, Modifiers::NONE);
         assert_eq!(picked(&state), vec!["copy".to_owned()], "a fresh press of {held:?} picks");
     }
