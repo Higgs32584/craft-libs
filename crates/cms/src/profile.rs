@@ -12,6 +12,8 @@ use crate::{CmsError, Intent};
 mod parse;
 
 pub(crate) use parse::Reader;
+#[cfg(test)]
+pub(crate) use parse::parse_lut;
 use parse::parse_profile;
 
 /// Profile/device class (header bytes 12..16).
@@ -222,6 +224,9 @@ pub struct Profile {
     pub a2b: [Option<Lut>; 3],
     /// B2A0/B2A1/B2A2 (perceptual, colorimetric, saturation).
     pub b2a: [Option<Lut>; 3],
+    /// `gamt`: PCS → one channel, 0 for colors inside the gamut. Read only when it is a 3 → 1
+    /// table; a malformed one is left out rather than refusing the profile.
+    pub gamut: Option<Lut>,
     /// The bytes this profile was parsed from (or encoded to), kept for byte-exact embedding.
     pub(crate) bytes: Option<Arc<Vec<u8>>>,
     /// Lazily computed content hash: a cache, not part of the profile's identity.
@@ -291,6 +296,7 @@ impl Profile {
             gray_trc: None,
             a2b: [None, None, None],
             b2a: [None, None, None],
+            gamut: None,
             bytes: None,
             hash: Default::default(),
         })
@@ -346,6 +352,7 @@ impl Profile {
             gray_trc: Some(trc),
             a2b: [None, None, None],
             b2a: [None, None, None],
+            gamut: None,
             bytes: None,
             hash: Default::default(),
         })
@@ -486,7 +493,8 @@ impl Profile {
         [Intent::Perceptual, Intent::RelativeColorimetric, Intent::Saturation].into_iter().all(|i| self.pcs_to_device(i).is_ok())
     }
 
-    fn lut_for(luts: &[Option<Lut>; 3], intent: Intent) -> Option<&Lut> {
+    /// The table of `luts` that `intent` uses: its own, or the perceptual one.
+    pub(crate) fn lut_for(luts: &[Option<Lut>; 3], intent: Intent) -> Option<&Lut> {
         let i = match intent {
             Intent::Perceptual => 0,
             Intent::RelativeColorimetric | Intent::AbsoluteColorimetric => 1,
@@ -596,6 +604,18 @@ fn encode_pcs(pcs: Pcs, kind: LutKind) -> Stage {
     }
 }
 
+/// A profile's lazily computed content hash. Whether it has been computed yet depends on who asked
+/// first (a shared built-in profile is hashed by whichever caller runs first), so it never takes part
+/// in a profile's equality.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HashCache(std::sync::OnceLock<u64>);
+
+impl PartialEq for HashCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,17 +661,5 @@ mod tests {
         assert_eq!(eval(&cached(&p3, lab, opts).unwrap()), want);
         // Control: sRGB still gets its own transform after the colliding lookup.
         assert_eq!(eval(&cached(srgb, lab, opts).unwrap()), sr);
-    }
-}
-
-/// A profile's lazily computed content hash. Whether it has been computed yet depends on who asked
-/// first (a shared built-in profile is hashed by whichever caller runs first), so it never takes part
-/// in a profile's equality.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct HashCache(std::sync::OnceLock<u64>);
-
-impl PartialEq for HashCache {
-    fn eq(&self, _: &Self) -> bool {
-        true
     }
 }
