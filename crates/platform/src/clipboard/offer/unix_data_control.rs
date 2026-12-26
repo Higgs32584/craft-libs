@@ -53,7 +53,8 @@ pub(super) fn found() -> Option<bool> {
 }
 
 /// Waits until the last [`probe`]'s worker has ended.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 pub(super) fn wait() {
     let mut slot = PROBE.lock().unwrap();
     let Probe { found, worker } = slot.take().expect("a probe");
