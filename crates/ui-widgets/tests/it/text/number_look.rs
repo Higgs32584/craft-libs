@@ -175,15 +175,20 @@ fn a_codec_field_at_the_stepped_precision_writes_its_decimals_in_full() {
 }
 
 /// Alt with an arrow key takes a tenth of the step only where the field can show it. A field shows twelve decimals at
-/// most, so at the stepped precision a step in the twelfth moves whole, and one in the eleventh by its tenth.
+/// most, so a step in the twelfth moves whole at the stepped precision and in a field that shows twelve. One in the
+/// eleventh moves by its tenth in that field, and whole at the stepped precision, which shows the step's eleven.
 #[trial]
 fn a_fine_step_past_the_twelfth_decimal_moves_by_the_whole_step() {
-    let moved = |step: f64| {
+    let moved_in = |step: f64, most: Option<usize>| {
         let value = Rc::new(Cell::new(Some(0.0)));
         let held = Rc::clone(&value);
         let mut fixture = Fixture::new(move |ui| {
             let mut now = held.get();
-            NumberField::new("Offset", Bind::bound(&mut now)).range(0.0..=1.0).step(step).commit_decimals(12).show(ui);
+            let field = NumberField::new("Offset", Bind::bound(&mut now)).range(0.0..=1.0).step(step).commit_decimals(12);
+            match most {
+                Some(most) => field.max_decimals(most).show(ui),
+                None => field.show(ui),
+            };
             held.set(now);
         });
         fixture.root_value(NumberPrecision::Stepped);
@@ -192,11 +197,15 @@ fn a_fine_step_past_the_twelfth_decimal_moves_by_the_whole_step() {
         fixture.key(Key::ArrowUp, Modifiers::ALT).settle();
         value.get().unwrap_or_default()
     };
-    let (twelfth, sixfold, eleventh) = (moved(1e-12), moved(6e-12), moved(1e-11));
-    assert!((twelfth - 1e-12).abs() < 1e-15, "a step in the twelfth decimal moves whole: {twelfth:e}");
-    assert!((sixfold - 6e-12).abs() < 1e-15, "and so does one whose tenth would round up to a shown decimal: {sixfold:e}");
-    assert!((eleventh - 1e-12).abs() < 1e-15, "a step in the eleventh moves by its tenth: {eleventh:e}");
-    let rounded = moved(1.26e-10);
+    for most in [None, Some(12)] {
+        let (twelfth, sixfold) = (moved_in(1e-12, most), moved_in(6e-12, most));
+        assert!((twelfth - 1e-12).abs() < 1e-15, "{most:?}: a step in the twelfth decimal moves whole: {twelfth:e}");
+        assert!((sixfold - 6e-12).abs() < 1e-15, "{most:?}: and so does one whose tenth would round up to a shown decimal: {sixfold:e}");
+    }
+    let (eleventh, stepped) = (moved_in(1e-11, Some(12)), moved_in(1e-11, None));
+    assert!((eleventh - 1e-12).abs() < 1e-15, "a step in the eleventh moves by its tenth where twelve show: {eleventh:e}");
+    assert!((stepped - 1e-11).abs() < 1e-15, "and whole where only the step's eleven show: {stepped:e}");
+    let rounded = moved_in(1.26e-10, None);
     assert!((rounded - 1.3e-11).abs() < 1e-15, "a tenth of 1.26e-11 moves by the twelve decimals that show: {rounded:e}");
 }
 
