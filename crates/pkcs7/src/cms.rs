@@ -57,7 +57,8 @@ pub struct EssCertId {
     /// `certHash`: the digest of the certificate's whole DER encoding.
     pub hash: Vec<u8>,
     /// The issuer's directory name from `issuerSerial`, when it gives one, prepared once for
-    /// comparing with every certificate the SID matches.
+    /// comparing with every certificate the SID matches. `None` too when `issuerSerial` names no
+    /// directory name: then only the hash and the serial are checked.
     pub issuer: Option<ComparableName>,
     /// The serial number (the INTEGER's bytes) from `issuerSerial`, when it is present.
     pub serial: Option<Vec<u8>>,
@@ -574,11 +575,16 @@ pub struct SigningInput<'a> {
 pub fn sign_with<E>(input: SigningInput<'_>, sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>) -> Result<Vec<u8>, E> {
     let SigningInput { cert, chain, alg, content_type, content, content_digest, signature_algorithm } = input;
     let cert_hash = DigestAlg::Sha256.digest(&[cert.der]);
-    let general_names = der::seq(&[&der::explicit(4, cert.issuer_der)]);
     // The serial as the certificate has it: `cert.serial` is the INTEGER's own bytes, so one with
     // its high bit set gets no leading zero here.
     let serial = der::tlv(tag::INTEGER, if cert.serial.is_empty() { &[0] } else { cert.serial });
-    let ess = der::seq(&[&der::seq(&[&der::seq(&[&der::octets(&cert_hash), &der::seq(&[&general_names, &serial])])])]);
+    let mut ess_cert_id = der::octets(&cert_hash);
+    // issuerSerial is optional (RFC 5035 §4). An issuer that is no Name, which `parse_ess_cert_id`
+    // refuses, is left out; the hash still names the certificate.
+    if ComparableName::new(cert.issuer_der.to_vec()).is_name() {
+        ess_cert_id.extend(der::seq(&[&der::seq(&[&der::explicit(4, cert.issuer_der)]), &serial]));
+    }
+    let ess = der::seq(&[&der::seq(&[&der::seq(&[&ess_cert_id])])]);
     let attrs =
         [attribute(CONTENT_TYPE, &der::oid(content_type)), attribute(MESSAGE_DIGEST, &der::octets(content_digest)), attribute(SIGNING_CERT_V2, &ess)];
     let refs: Vec<&[u8]> = attrs.iter().map(Vec::as_slice).collect();

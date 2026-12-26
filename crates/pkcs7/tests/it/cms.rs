@@ -280,3 +280,21 @@ fn a_repeated_signing_certificate_attribute_is_refused() {
         assert!(why.contains("one value"), "a second value: {why}");
     }
 }
+
+/// A certificate can carry an issuer that is no Name (here its RDN is a SEQUENCE, not a SET) and
+/// still be read. Signing with it leaves `issuerSerial` out, so what is written can be read back;
+/// the hash still names the certificate.
+#[test]
+fn a_signature_by_a_certificate_whose_issuer_is_no_name_can_be_read_back() {
+    use craft_pkcs7::x509::{Certificate, Name};
+    let raw = der::seq(&[&der::seq(&[&der::seq(&[&der::oid("2.5.4.3"), &der::utf8("Legacy")])])]);
+    let key = craft_pkcs7::PrivateKey::generate_p256().unwrap();
+    let from = der::Time { year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+    let cert = Certificate::self_signed(&Name { attrs: Vec::new(), raw }, &key, from, 1, &[1]).unwrap();
+    let digest = DigestAlg::Sha256.digest(&[b"document"]);
+
+    let sd = SignedData::parse(&craft_pkcs7::cms::sign_detached(&key, &cert, &[], DigestAlg::Sha256, &digest).unwrap()).unwrap();
+    assert_eq!(sd.signer_certificate(), Some(&cert));
+    assert!(sd.verify_signature(&cert, &digest).unwrap());
+    assert!(!sd.signer.signing_certificate_ids.is_empty() && sd.signed_attrs_name(&cert), "named by its hash");
+}
