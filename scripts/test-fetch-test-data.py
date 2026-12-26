@@ -29,8 +29,17 @@ XIPH = "https://downloads.xiph.org/releases/opus/opus_testvectors-rfc8251.tar.gz
 LAST_RANGE = "^18000-"
 
 # Serves the byte range of $ARCHIVE (or of $WRONG, for the URL that $WRONG_URL names) and logs the
-# URL and the range. $DOWN names the URL that fails, for the ranges that match $DOWN_RANGES.
+# URL and the range. $DOWN names the URL that fails, for the ranges that match $DOWN_RANGES. With $QUEUED
+# that failure comes once eight requests are in flight, and the others arrive once the script has skipped
+# the ranges in its queue, which are as many as $QUEUED says.
 FAKE_CURL = """#!/usr/bin/env bash
+lines() { # lines FILE COUNT: waits until the file has so many lines, and fails after a minute
+  for ((tries = 0; tries < 3000; tries++)); do
+    if (($(cat "$1" 2> /dev/null | wc -l) >= $2)); then return 0; fi
+    sleep 0.02
+  done
+  return 1
+}
 while [ $# -gt 1 ]; do
   case "$1" in
     -r) range=$2; shift ;;
@@ -39,7 +48,11 @@ while [ $# -gt 1 ]; do
   shift
 done
 echo "$1 $range" >> "$LOG"
-if [[ "$DOWN" = *"$1"* && "$range" =~ $DOWN_RANGES ]]; then exit 22; fi
+if [[ "$DOWN" = *"$1"* && "$range" =~ $DOWN_RANGES ]]; then
+  [[ -z "$QUEUED" ]] || lines "$LOG" 8
+  exit 22
+fi
+if [[ -n "$QUEUED" && ! -e "$SERVED" && "$DOWN" = *"$1"* ]]; then lines "$SKIPPED" "$QUEUED" || exit 22; fi
 from=$ARCHIVE
 if [[ "$WRONG_URL" = *"$1"* ]]; then from=$WRONG; fi
 tail -c "+$((${range%-*} + 1))" "$from" | head -c "$((${range#*-} - ${range%-*} + 1))" > "$out"
@@ -124,7 +137,7 @@ class CrwTests(unittest.TestCase):
 
 
 class OpusTests(ScriptTests):
-    def fetch(self, down="", down_ranges=".", wrong=""):
+    def fetch(self, down="", down_ranges=".", wrong="", queued=False):
         """Run the script on a small archive of random bytes that the stand-in for curl serves."""
         vectors = {"testvector01.bit": os.urandom(9000), "testvector12m.dec": os.urandom(9000)}
         served = self.folder / "served.tar.gz"
@@ -141,12 +154,12 @@ class OpusTests(ScriptTests):
             self.assertEqual(count, 1, name)
         copy = self.folder / "fetch.sh"
         copy.write_text(script, encoding="utf-8", newline="\n")
+        self.ranges = -(-len(data) // 2000)
         result, log = run_script(
             copy, ["vectors"], {"curl": FAKE_CURL}, self.folder,
             ARCHIVE=served.as_posix(), WRONG=(self.folder / "wrong.tar.gz").as_posix(),
-            DOWN=down, DOWN_RANGES=down_ranges, WRONG_URL=wrong,
+            DOWN=down, DOWN_RANGES=down_ranges, WRONG_URL=wrong, QUEUED=str(self.ranges - 8) if queued else "",
         )
-        self.ranges = -(-len(data) // 2000)
         for name, data in vectors.items():
             path = self.folder / "vectors" / name
             self.assertEqual(path.read_bytes() if path.exists() else None, data if result.returncode == 0 else None)
@@ -170,8 +183,16 @@ class OpusTests(ScriptTests):
         result, log = self.fetch(down=OPUS, down_ranges=LAST_RANGE)
         self.assertEqual(result.returncode, 0, result.stderr)
         asked = [asked for url, asked in log if url == XIPH]
-        self.assertTrue(any(re.search(LAST_RANGE, one) for one in asked))
-        self.assertLess(len(asked), self.ranges)
+        self.assertEqual(len(asked), 1)
+        self.assertRegex(asked[0], LAST_RANGE)
+
+    def test_ranges_queued_at_a_failure_are_asked_for_when_others_arrive(self):
+        result, log = self.fetch(down=OPUS, down_ranges="^0-", queued=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # More ranges than the eight in flight, so some are queued when the first one fails.
+        self.assertLess(8, self.ranges)
+        self.assertEqual(len({asked for url, asked in log if url == OPUS}), self.ranges)
+        self.assertEqual([asked for url, asked in log if url == XIPH], ["0-1999"])
 
     def test_a_wrong_range_mixed_into_the_archive_is_replaced(self):
         result, log = self.fetch(down=OPUS, down_ranges=LAST_RANGE, wrong=OPUS)

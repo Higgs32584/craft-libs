@@ -42,7 +42,10 @@ missing() { # prints "RANGE PART" for each range that is not there in full
 # still fails, a source that has served none in this pass is asked for no other one. The next source
 # gets the ranges that are missing.
 fetch() { # fetch RANGE PART
-    [[ ! -e "$FAILED" || -e "$SERVED" ]] || return 0
+    if [[ -e "$FAILED" && ! -e "$SERVED" ]]; then
+        echo "$1 $2" >> "$SKIPPED"
+        return 0
+    fi
     curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 \
         --retry 6 --retry-max-time 180 --retry-all-errors --speed-limit 50000 --speed-time 15 \
         -r "$1" -o "$2" "$URL" && : > "$SERVED" || : > "$FAILED"
@@ -55,12 +58,16 @@ check() {
     fi
 }
 export -f fetch
-export URL FAILED="$tmp/failed" SERVED="$tmp/served"
+export URL FAILED="$tmp/failed" SERVED="$tmp/served" SKIPPED="$tmp/skipped"
 # The second source comes twice in a row: when ranges of both together are not the archive, it gets
 # all of them next.
 for URL in "${URLS[0]}" "${URLS[1]}" "${URLS[1]}" "${URLS[0]}"; do
-    rm -f "$FAILED" "$SERVED"
+    rm -f "$FAILED" "$SERVED" "$SKIPPED"
     missing | xargs -P 8 -n 2 bash -c 'fetch "$0" "$1"' || true
+    # A range that was still on its way at the first failure has arrived: the source works.
+    if [[ -e "$SERVED" && -e "$SKIPPED" ]]; then
+        xargs -P 8 -n 2 bash -c 'fetch "$0" "$1"' < "$SKIPPED" || true
+    fi
     if [[ -n "$(missing)" ]]; then
         echo "Did not get the whole archive from $URL" >&2
         continue
