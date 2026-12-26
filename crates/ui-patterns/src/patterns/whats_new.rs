@@ -427,8 +427,8 @@ type SettingFn<'a> = Box<dyn Fn(&str) -> Option<bool> + 'a>;
 
 /// The What's New list: for each entry its picture, its name (with a New badge the first time it is shown), its line
 /// and Show Me. An entry with a setting also has a badge that says whether the setting is on and a Turn On switch. The
-/// pictures have the shape 3:2 and are at most twice as large as a large thumbnail. The list scrolls when it is taller
-/// than its room; the check box for the dot and the link to the release notes stay in the footer.
+/// pictures have the shape 3:2 and the height of the theme's large sample (`size.thumb.sample.lg`). The list scrolls
+/// when it is taller than its room; the check box for the dot and the link to the release notes stay in the footer.
 ///
 /// It leaves the app usable behind it. Showing it marks every entry seen; the badges stay until it closes. Without
 /// entries it does not show.

@@ -15,6 +15,7 @@ use craft_ui::runtime::commands::{CommandState, resolve};
 use craft_ui::runtime::env::{Direction, Scale, Words, WordsOverride, with_env};
 use craft_ui::runtime::memory::{SaveKey, saved_value};
 use craft_ui::runtime::open::OpenRequest;
+use craft_ui::style::StyleCx;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Color32, ColorImage, Context, ImageData, Key, Modifiers, Ui, vec2};
 
@@ -336,6 +337,12 @@ fn uploaded(picture: WhatsNewPicture, scale: f32, shape: [usize; 2]) -> [usize; 
     // The font atlas has another shape.
     let image = images.filter(|image| image.size[0] * shape[1] == image.size[1] * shape[0]).last();
     let image = image.unwrap_or_else(|| panic!("the picture is uploaded at {scale}x"));
+    // As large as its shape fits in the 3:2 slot, in device pixels.
+    let height = StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.size.thumb.sample.lg) * scale;
+    let fit = (height * 1.5 / shape[0] as f32).min(height / shape[1] as f32);
+    let drawn = shape.map(|side| side as f32 * fit);
+    let near = |axis: usize| (image.size[axis] as f32 - drawn[axis]).abs() <= 1.0;
+    assert!(near(0) && near(1), "uploaded at {:?} and drawn at {drawn:?} at {scale}x", image.size);
     for pixel in &image.pixels {
         assert!((100..=155).contains(&pixel.r()), "a pixel holds both stripes, not one of them: {pixel:?} at {scale}x");
     }
